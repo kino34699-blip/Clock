@@ -1,0 +1,170 @@
+name: Build widget 2
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/mcclock app/src/main/res/layout app/src/main/res/xml app/src/main/res/drawable-nodpi app/src/main/assets
+          cp index.html app/src/main/assets/index.html
+          sed -i 's/Android.sync(S.w,S.c)/Android.sync(S.w,S.c,S.rot)/' app/src/main/assets/index.html
+          cp w_*.png app/src/main/res/drawable-nodpi/
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'MCClock'
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.mcclock'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.mcclock'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 2
+                  versionName '2.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <application android:label="Майнкрафт-часы">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".ClockWidget" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                      </intent-filter>
+                      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info"/>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/mcclock/MainActivity.java <<'EOF'
+          package com.mcclock;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              public static class Bridge {
+                  Activity a;
+                  Bridge(Activity a) { this.a = a; }
+                  @JavascriptInterface
+                  public void sync(String weapon, String color, int rot) {
+                      a.getSharedPreferences("mc", 0).edit().putString("w", weapon).putString("c", color).putInt("r", rot).apply();
+                      ClockWidget.refresh(a);
+                  }
+              }
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  WebView w = new WebView(this);
+                  setContentView(w);
+                  WebSettings s = w.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  w.setBackgroundColor(0xFF666C73);
+                  w.addJavascriptInterface(new Bridge(this), "Android");
+                  w.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/mcclock/ClockWidget.java <<'EOF'
+          package com.mcclock;
+          import android.app.PendingIntent;
+          import android.appwidget.AppWidgetManager;
+          import android.appwidget.AppWidgetProvider;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.widget.RemoteViews;
+
+          public class ClockWidget extends AppWidgetProvider {
+              @Override
+              public void onUpdate(Context c, AppWidgetManager m, int[] ids) { push(c, m, ids); }
+
+              static void refresh(Context c) {
+                  AppWidgetManager m = AppWidgetManager.getInstance(c);
+                  push(c, m, m.getAppWidgetIds(new ComponentName(c, ClockWidget.class)));
+              }
+
+              static void push(Context c, AppWidgetManager m, int[] ids) {
+                  SharedPreferences p = c.getSharedPreferences("mc", 0);
+                  int col;
+                  try { col = Color.parseColor(p.getString("c", "#ffffff")); } catch (Exception e) { col = Color.WHITE; }
+                  int res = c.getResources().getIdentifier("w_" + p.getString("w", "mace"), "drawable", c.getPackageName());
+                  if (res == 0) res = R.drawable.w_mace;
+                  RemoteViews v = new RemoteViews(c.getPackageName(), R.layout.widget);
+                  v.setImageViewResource(R.id.wp, res);
+                  v.setFloat(R.id.wp, "setRotation", p.getInt("r", 15));
+                  v.setTextColor(R.id.hh, col);
+                  v.setTextColor(R.id.mm, col);
+                  PendingIntent pi = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class),
+                          PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                  v.setOnClickPendingIntent(R.id.root, pi);
+                  for (int id : ids) m.updateAppWidget(id, v);
+              }
+          }
+          EOF
+          cat > app/src/main/res/xml/widget_info.xml <<'EOF'
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="250dp" android:minHeight="110dp"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen"/>
+          EOF
+          cat > app/src/main/res/layout/widget.xml <<'EOF'
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:id="@+id/root" android:layout_width="match_parent" android:layout_height="match_parent"
+              android:gravity="center" android:orientation="horizontal">
+              <TextClock android:id="@+id/hh" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:format24Hour="HH" android:format12Hour="HH"
+                  android:textSize="72sp" android:fontFamily="sans-serif-black"
+                  android:textColor="#FFFFFF" android:shadowColor="#99000000"
+                  android:shadowDx="0" android:shadowDy="4" android:shadowRadius="8"/>
+              <ImageView android:id="@+id/wp" android:layout_width="110dp" android:layout_height="110dp"
+                  android:layout_marginLeft="-18dp" android:layout_marginRight="-18dp"
+                  android:src="@drawable/w_mace" android:rotation="15" android:scaleType="fitCenter"/>
+              <TextClock android:id="@+id/mm" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                  android:format24Hour="mm" android:format12Hour="mm"
+                  android:textSize="72sp" android:fontFamily="sans-serif-black"
+                  android:textColor="#FFFFFF" android:shadowColor="#99000000"
+                  android:shadowDx="0" android:shadowDy="4" android:shadowRadius="8"/>
+          </LinearLayout>
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: widget-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
